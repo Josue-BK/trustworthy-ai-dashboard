@@ -1,0 +1,8 @@
+streamlit>=1.36
+numpy
+pandas
+plotly
+scikit-learn
+joblib
+Pillow
+tensorflow-cpu

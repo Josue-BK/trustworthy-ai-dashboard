@@ -1,0 +1,27 @@
+{
+  "agriculture": {
+    "accuracy": null,
+    "precision_macro": null,
+    "recall_macro": null,
+    "f1_macro": null
+  },
+  "federated": {
+    "num_clients": 8,
+    "rounds": null,
+    "dirichlet_alpha": null,
+    "aggregation": "FedAvg"
+  },
+  "facial": {
+    "accuracy": null,
+    "precision_macro": null,
+    "recall_macro": null,
+    "f1_macro": null
+  },
+  "explainability": {},
+  "security": {
+    "parameter_encryption": null,
+    "secure_aggregation": null,
+    "access_control": null,
+    "notes": "Renseigner uniquement après implémentation et tests."
+  }
+}
