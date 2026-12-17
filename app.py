@@ -164,17 +164,22 @@ def generate_gradcam(model, image_batch, class_index):
 
 
 def render_gradcam(original_image, heatmap, alpha=0.40):
-    """Construit une superposition Grad-CAM sans dépendance Matplotlib."""
-    import matplotlib.cm as cm
-
+    """Construit la carte thermique Jet sans dépendance à Matplotlib."""
     width, height = original_image.size
     heatmap_image = Image.fromarray(
         np.uint8(np.clip(heatmap, 0, 1) * 255)
     ).resize((width, height), Image.Resampling.BILINEAR)
 
     heat = np.asarray(heatmap_image, dtype=np.float32) / 255.0
-    colored = cm.colormaps["jet"](heat)[..., :3]
-    colored = (colored * 255).astype(np.uint8)
+
+    # Palette Jet calculée directement avec NumPy : compatible avec les
+    # différentes versions de Matplotlib, car Matplotlib n'est plus appelé.
+    red = np.clip(1.5 - np.abs(4.0 * heat - 3.0), 0.0, 1.0)
+    green = np.clip(1.5 - np.abs(4.0 * heat - 2.0), 0.0, 1.0)
+    blue = np.clip(1.5 - np.abs(4.0 * heat - 1.0), 0.0, 1.0)
+    colored = np.stack((red, green, blue), axis=-1)
+    colored = np.uint8(np.round(colored * 255.0))
+
     colored_image = Image.fromarray(colored).convert("RGB")
     overlay = Image.blend(original_image.convert("RGB"), colored_image, alpha)
     return heatmap_image, colored_image, overlay
