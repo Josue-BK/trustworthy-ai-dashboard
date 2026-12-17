@@ -173,7 +173,7 @@ def render_gradcam(original_image, heatmap, alpha=0.40):
     ).resize((width, height), Image.Resampling.BILINEAR)
 
     heat = np.asarray(heatmap_image, dtype=np.float32) / 255.0
-    colored = cm.get_cmap("jet")(heat)[..., :3]
+    colored = cm.colormaps["jet"](heat)[..., :3]
     colored = (colored * 255).astype(np.uint8)
     colored_image = Image.fromarray(colored).convert("RGB")
     overlay = Image.blend(original_image.convert("RGB"), colored_image, alpha)
