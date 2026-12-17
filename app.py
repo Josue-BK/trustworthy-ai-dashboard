@@ -98,6 +98,72 @@ def prepare_face_image(pil_image):
     return image, np.expand_dims(array, axis=0)
 
 
+def build_embedding_extractor(model):
+    """
+    Extrait le vecteur situé après GlobalAveragePooling2D.
+    Ce vecteur est un embedding opérationnel du modèle classifieur,
+    mais pas un embedding biométrique universel entraîné par metric learning.
+    """
+    import tensorflow as tf
+
+    try:
+        embedding_layer = model.get_layer("global_average_pooling")
+    except Exception as exc:
+        raise ValueError(
+            "Couche global_average_pooling introuvable dans le modèle facial."
+        ) from exc
+
+    return tf.keras.Model(
+        inputs=model.input,
+        outputs=embedding_layer.output,
+        name="Facial_Embedding_Extractor"
+    )
+
+
+def extract_face_embedding(model, image_batch):
+    import tensorflow as tf
+
+    extractor = build_embedding_extractor(model)
+    vector = extractor(image_batch, training=False).numpy().reshape(-1)
+    if not np.all(np.isfinite(vector)):
+        raise ValueError("L'embedding contient des valeurs non finies.")
+    norm = np.linalg.norm(vector)
+    if norm <= 1e-12:
+        raise ValueError("Embedding nul : comparaison impossible.")
+    return vector / norm
+
+
+def identify_with_embedding(model, image_batch, gallery_embeddings, gallery_labels, threshold):
+    query = extract_face_embedding(model, image_batch)
+    gallery = np.asarray(gallery_embeddings, dtype=np.float32)
+    labels = np.asarray(gallery_labels).astype(str)
+
+    if gallery.ndim != 2 or gallery.shape[1] != query.shape[0]:
+        raise ValueError(
+            f"Dimension de galerie incompatible : {gallery.shape}, embedding {query.shape}."
+        )
+    if len(gallery) != len(labels) or len(labels) == 0:
+        raise ValueError("Galerie vide ou incohérente.")
+
+    norms = np.linalg.norm(gallery, axis=1, keepdims=True)
+    if np.any(norms <= 1e-12):
+        raise ValueError("La galerie contient un embedding nul.")
+    gallery = gallery / norms
+    similarities = gallery @ query
+    best_index = int(np.argmax(similarities))
+    best_similarity = float(similarities[best_index])
+    predicted_label = str(labels[best_index])
+
+    accepted = best_similarity >= float(threshold)
+    return {
+        "accepted": bool(accepted),
+        "identity": predicted_label if accepted else "Inconnu",
+        "similarity": best_similarity,
+        "threshold": float(threshold),
+        "embedding": query,
+    }
+
+
 def build_gradcam_components(model):
     """
     Reconstruit l'extracteur Grad-CAM selon le notebook :
@@ -223,6 +289,16 @@ with st.sidebar:
         type=["csv"],
         key="face_predictions_upload"
     )
+    face_gallery_file = st.file_uploader(
+        "Galerie d'embeddings faciaux (.npz)",
+        type=["npz"],
+        key="face_gallery_upload"
+    )
+    face_thresholds_file = st.file_uploader(
+        "Seuils calibrés de rejet (.json)",
+        type=["json"],
+        key="face_thresholds_upload"
+    )
     st.caption(
         "Le modèle attendu est celui du notebook Project 2. "
         "Les images sont automatiquement redimensionnées en 224 × 224 RGB "
@@ -240,6 +316,18 @@ shap_contributions_df = read_csv(shap_contributions_file)
 face_summary = read_json(face_summary_file)
 face_metrics_df = read_csv(face_metrics_file)
 face_predictions_df = read_csv(face_predictions_file)
+face_thresholds = read_json(face_thresholds_file)
+face_gallery = None
+if face_gallery_file is not None:
+    try:
+        face_gallery_file.seek(0)
+        with np.load(io.BytesIO(face_gallery_file.getvalue()), allow_pickle=False) as gallery_data:
+            face_gallery = {
+                "embeddings": np.asarray(gallery_data["embeddings"], dtype=np.float32),
+                "labels": np.asarray(gallery_data["labels"]).astype(str),
+            }
+    except Exception as exc:
+        st.error(f"Lecture de la galerie d'embeddings impossible : {exc}")
 
 # Métriques agricoles depuis les fichiers réellement exportés.
 final_accuracy = None
@@ -484,7 +572,7 @@ with tabs[2]:
 # Reconnaissance faciale — modèle réel + métriques réelles
 # -------------------------------------------------------------------
 with tabs[3]:
-    st.subheader("Module 3 — Classification expérimentale de deux identités")
+    st.subheader("Module 3 — Reconnaissance faciale expérimentale et rejet des inconnus")
     st.warning(
         "Les images faciales et les modèles qui en dérivent sont sensibles. "
         "N'utilise que des images obtenues avec consentement. Évite de publier le modèle "
@@ -534,15 +622,29 @@ with tabs[3]:
             st.success("Modèle facial final chargé et structure d'entrée/sortie vérifiée.")
             st.caption(f"Fichier chargé : {face_file.name} | Entrée : {expected_input} | Sortie : {face_model.output_shape}")
 
-            photo = st.file_uploader(
-                "Importer une image pour effectuer une prédiction",
-                type=["jpg", "jpeg", "png"],
-                key="face_test_photo"
+            st.markdown("#### Entrée de l'image")
+            input_mode = st.radio(
+                "Choisir la source",
+                ["Caméra", "Importer une image"],
+                horizontal=True,
+                key="face_input_mode"
             )
+            if input_mode == "Caméra":
+                selected_photo = st.camera_input(
+                    "Prendre une photo avec la caméra",
+                    key="face_camera_photo"
+                )
+            else:
+                selected_photo = st.file_uploader(
+                    "Sélectionner une photographie",
+                    type=["jpg", "jpeg", "png"],
+                    key="face_test_photo"
+                )
 
-            if photo:
+            if selected_photo is not None:
                 try:
-                    source_image = Image.open(photo)
+                    selected_photo.seek(0)
+                    source_image = Image.open(io.BytesIO(selected_photo.getvalue()))
                     original_image, image_batch = prepare_face_image(source_image)
                     st.image(original_image, caption="Image soumise au modèle", width=320)
 
@@ -558,6 +660,19 @@ with tabs[3]:
                         predicted_name = face_class_names[predicted_index]
                         predicted_score = float(scores[predicted_index])
 
+                        open_set_result = None
+                        if face_gallery is not None and face_thresholds:
+                            threshold = face_thresholds.get("cosine_similarity_threshold")
+                            if threshold is None:
+                                raise ValueError("Le fichier de seuils ne contient pas cosine_similarity_threshold.")
+                            open_set_result = identify_with_embedding(
+                                face_model,
+                                image_batch,
+                                face_gallery["embeddings"],
+                                face_gallery["labels"],
+                                float(threshold)
+                            )
+
                         st.session_state["face_last_result"] = {
                             "scores": scores.tolist(),
                             "predicted_index": predicted_index,
@@ -565,7 +680,9 @@ with tabs[3]:
                             "confidence": predicted_score,
                             "image_batch": image_batch,
                             "original_image": original_image,
+                            "open_set": open_set_result,
                         }
+                        st.session_state.pop("face_last_gradcam", None)
 
                 except Exception as exc:
                     st.error(f"Impossible de traiter cette image : {exc}")
@@ -579,6 +696,26 @@ with tabs[3]:
                     st.metric("Classe prédite", result["predicted_name"])
                     st.metric("Score de sortie", f"{result['confidence']:.2%}")
                 with r2:
+                    if result.get("open_set") is not None:
+                        osr = result["open_set"]
+                        if osr["accepted"]:
+                            st.success(
+                                f"Correspondance proposée : {osr['identity']} "
+                                f"(similarité cosinus : {osr['similarity']:.3f})"
+                            )
+                        else:
+                            st.error(
+                                f"Personne rejetée comme inconnue "
+                                f"(meilleure similarité : {osr['similarity']:.3f} ; "
+                                f"seuil : {osr['threshold']:.3f})."
+                            )
+                    else:
+                        st.warning(
+                            "Rejet des inconnus non activé : chargez la galerie "
+                            "d'embeddings .npz et le fichier de seuils calibrés .json. "
+                            "La prédiction Softmax seule choisit toujours entre Josue et Michaella."
+                        )
+
                     score_df = pd.DataFrame({
                         "Classe": face_class_names,
                         "Score de sortie": result["scores"]
@@ -594,6 +731,13 @@ with tabs[3]:
                 st.caption(
                     "Le score Softmax est un score de sortie du modèle. Il ne constitue pas "
                     "une probabilité calibrée ni une preuve d'identité."
+                )
+                st.caption(
+                    "La comparaison par embeddings utilise le vecteur GlobalAveragePooling2D "
+                    "du classifieur actuel. Elle doit être interprétée comme une expérimentation "
+                    "ouverte calibrée sur des données inconnues, et non comme un système biométrique "
+                    "général ou une preuve d'identité. L'image entière est analysée : aucun détecteur "
+                    "ou alignement automatique de visage n'est intégré à cette version."
                 )
 
                 if st.button("Calculer Grad-CAM pour cette prédiction", key="run_face_gradcam"):
