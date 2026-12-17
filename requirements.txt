@@ -1,8 +1,7 @@
-streamlit>=1.36
+streamlit
+tensorflow==2.22.0
 numpy
 pandas
 plotly
-scikit-learn
-joblib
 Pillow
-tensorflow-cpu
+matplotlib
