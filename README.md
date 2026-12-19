@@ -1,4 +1,4 @@
-# TRUSTWORTHY AI — Tableau de bord français
+# TRUSTWORTHY AI — Tableau de bord
 
 ## Contenu
 - `app.py` : application Streamlit en français.
